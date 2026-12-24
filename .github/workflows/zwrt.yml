@@ -113,6 +113,15 @@ jobs:
           CONFIG_TARGET_ROOTFS_INITRAMFS=y
           CONFIG_TARGET_ROOTFS_SQUASHFS=y
           CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_tcpdump=y
+          CONFIG_PACKAGE_iperf3=y
+          CONFIG_PACKAGE_htop=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_nano=y
+          CONFIG_PACKAGE_luci-app-ttyd=y
+          CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
+          CONFIG_PACKAGE_luci-app-statistics=y
+          CONFIG_PACKAGE_luci-i18n-statistics-zh-cn=y
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
           EOF
@@ -194,6 +203,17 @@ jobs:
           make -j"$(nproc)" || make -j1 V=s
           ls -lh bin/targets/zte/zx279133/
           CCACHE_DIR="$PWD/.ccache" staging_dir/host/bin/ccache -s >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify installed packages
+        if: github.event_name != 'push'
+        working-directory: zwrt
+        shell: bash
+        run: |
+          cut -d' ' -f1 bin/targets/zte/zx279133/*-"$PROFILE".manifest > ../installed.txt
+          sed -n 's/^CONFIG_PACKAGE_\(.*\)=y$/\1/p' ../seed.config > ../requested.txt
+          test -s ../requested.txt
+          while read -r package; do
+            grep -Fxq "$package" ../installed.txt || { echo "::error::Missing package: $package"; exit 1; }
+          done < ../requested.txt
       - name: Verify device profile and image digests
         if: github.event_name != 'push'
         run: python3 scripts/collect.py "$PROFILE" zwrt/bin/targets/zte/zx279133 out
@@ -246,6 +266,8 @@ jobs:
           | --- | --- | --- |
           | [F7005MV3](https://github.com/fxfall/ZWRT/blob/$SOURCE_SHA/docs/flashing/ttl-flash-f7005mv3.md) | zx279133-zte_f7005mv3 | 核对共享 UBI 布局 |
           | [G7615 V1](https://github.com/fxfall/ZWRT/blob/$SOURCE_SHA/docs/flashing/ttl-flash-g7615.md) | zx279132-zte_g7615 | 需要兼容的 Syzygy 双 UBI 引导，原厂引导不可直接刷入 |
+
+          两款机型均内置 tcpdump、iperf3、htop、curl、nano、LuCI 网页终端和系统统计图表。
 
           initramfs.itb 用于内存启动，squashfs-sysupgrade.bin 用于持久安装。请先核对机型、引导、分区及 SHA256SUMS.txt，备份原配置。自动构建未经实机测试。
           EOF

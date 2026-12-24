@@ -21,9 +21,20 @@
 
 下载全部附件后，在同一目录运行 `sha256sum -c SHA256SUMS.txt`。仅下载单个文件时可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 -Path 文件名` 与清单逐项核对。
 
+## 默认软件包
+
+定时和手动构建均保留上游机型默认软件包，启用简体中文 LuCI，并为两款机型内置以下工具。
+
+| 用途 | 软件包 | 说明 |
+| --- | --- | --- |
+| 网络诊断 | `tcpdump`、`iperf3` | 抓包和网络吞吐量测试 |
+| 系统管理 | `htop`、`curl`、`nano` | 查看进程、请求网络资源和编辑文件 |
+| 网页终端 | `luci-app-ttyd` 和简体中文语言包 | 上游默认使用 `@lan` 和 `/bin/login`，请先设置系统密码 |
+| 系统监控 | `luci-app-statistics` 和简体中文语言包 | 通过 collectd 和 RRDTool 绘制 CPU、内存、负载和接口统计图表。数据默认保存在 `/tmp/rrd`，重启后清空 |
+
 ## 构建与发布
 
-- 使用上游机型默认软件包，启用简体中文 LuCI、initramfs 和 SquashFS。构建不需要设备备份、注册参数或拨号凭据。
+- 构建启用 initramfs 和 SquashFS，不需要设备备份、注册参数或拨号凭据。工作流先检查 `make defconfig` 生成的配置，再核对成品 `.manifest` 软件包清单，缺少指定软件包时停止发布。
 - [工作流](.github/workflows/zwrt.yml) 在 Ubuntu 24.04 上编译。[校验脚本](scripts/collect.py) 对照上游生成的 `profiles.json` 检查机型、镜像大小与 SHA-256。发布前再次比对两份构建清单与四个附件。任何机型缺失或校验失败都会中止发布。
 - 每次发布用北京时间日期、上游短提交号和运行序号区分。Release 内附上游提交和构建日志。构建任务仅有仓库读取权限，发布任务使用 GitHub 内置令牌。
 - 手动构建可进入 [Actions → ZWRT nightly](https://github.com/gradual-wu/F7005MV3-zwrt-auto-build/actions/workflows/zwrt.yml)，选择 `Run workflow` 和 `main`，即使已有相同版本也会重新构建和发布。推送工作流或脚本改动只检查发布记录和双机型配置。
