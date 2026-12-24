@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '0 16 * * *' # 00:00 Asia/Shanghai (UTC+8)
   workflow_dispatch:
+    inputs:
+      clean:
+        description: '跳过所有缓存，执行干净构建'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -43,12 +48,16 @@ jobs:
       matrix:
         profile: [zte_f7005mv3, zte_g7615]
     env:
+      CCACHE_MAXSIZE: 1200M
+      CCACHE_COMPILERCHECK: content
       PROFILE: ${{ matrix.profile }}
       SOURCE_SHA: ${{ needs.source.outputs.sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Check image collection for both SoCs
+        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
       - name: Prepare hosted runner
         shell: bash
         run: |
@@ -84,6 +93,8 @@ jobs:
           CONFIG_TARGET_ROOTFS_INITRAMFS=y
           CONFIG_TARGET_ROOTFS_SQUASHFS=y
           CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
           EOF
           cp .config ../seed.config
           make defconfig
@@ -92,13 +103,77 @@ jobs:
           done < ../seed.config
           grep -Fxq 'CONFIG_PACKAGE_zte-pon-tools=y' .config
           grep -Fxq 'CONFIG_PACKAGE_luci-app-zte-pon=y' .config
+      - name: Identify compatible host tools and cross compiler
+        id: cache
+        working-directory: zwrt
+        shell: bash
+        run: |
+          # Kernel headers come from the toolchain recipe, not the device image.
+          fingerprint=$(
+            {
+              echo "$PWD"
+              gcc -dumpfullversion
+              sha256sum .config
+              git ls-tree HEAD -- Makefile rules.mk Config.in config include scripts tools toolchain \
+                target/linux/zte/Makefile target/linux/zte/zx279133/target.mk
+            } | sha256sum | cut -d' ' -f1
+          )
+          echo "key=v1-ubuntu24-${{ runner.arch }}-$PROFILE-$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Cache downloaded source archives
+        if: github.event_name != 'push' && !inputs.clean
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: zwrt/dl
+          key: dl-v1-${{ matrix.profile }}-${{ env.SOURCE_SHA }}
+          restore-keys: dl-v1-${{ matrix.profile }}-
+      - name: Cache installed host tools and GCC
+        id: toolchain
+        if: github.event_name != 'push' && !inputs.clean
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            zwrt/staging_dir/host
+            zwrt/staging_dir/toolchain-*
+          key: tools-${{ steps.cache.outputs.key }}
+      - name: Validate exact toolchain cache hit
+        if: steps.toolchain.outputs.cache-hit == 'true'
+        working-directory: zwrt
+        shell: bash
+        run: |
+          # A fresh checkout is newer than cached build stamps. Only refresh
+          # existing stamps after the full key and installed tools check out.
+          if staging_dir/toolchain-*/bin/aarch64-openwrt-linux-musl-gcc -dumpmachine | grep -q '^aarch64' &&
+             staging_dir/host/bin/ccache --version &&
+             test -f staging_dir/host/stamp/.tools_compile_* &&
+             test -f staging_dir/toolchain-*/stamp/.gcc_final_installed &&
+             test -f staging_dir/toolchain-*/stamp/.toolchain_compile; then
+            touch -c staging_dir/host/stamp/.tools_compile_* \
+              staging_dir/toolchain-*/stamp/.gcc_final_installed \
+              staging_dir/toolchain-*/stamp/.toolchain_compile
+          else
+            echo "::warning::Incomplete toolchain cache. Rebuilding from source."
+            rm -rf staging_dir/host staging_dir/toolchain-*
+          fi
+      - name: Cache compiler results per device
+        if: github.event_name != 'push' && !inputs.clean
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: zwrt/.ccache
+          key: cc-${{ steps.cache.outputs.key }}-${{ env.SOURCE_SHA }}
+          restore-keys: cc-${{ steps.cache.outputs.key }}-
+      - name: Download source packages
+        if: github.event_name != 'push'
+        working-directory: zwrt
+        shell: bash
+        run: make -j8 download || make -j2 download V=s
       - name: Compile both images
         if: github.event_name != 'push'
         working-directory: zwrt
         shell: bash
         run: |
-          make -j8 download || make -j2 download V=s
           make -j"$(nproc)" || make -j1 V=s
+          ls -lh bin/targets/zte/zx279133/
+          CCACHE_DIR="$PWD/.ccache" staging_dir/host/bin/ccache -s >> "$GITHUB_STEP_SUMMARY"
       - name: Verify device profile and image digests
         if: github.event_name != 'push'
         run: python3 scripts/collect.py "$PROFILE" zwrt/bin/targets/zte/zx279133 out
@@ -135,22 +210,22 @@ jobs:
           BUILD_DATE: ${{ needs.source.outputs.date }}
         run: |
           files=()
-          for profile in zte_f7005mv3 zte_g7615; do
-            prefix="zwrt-zte-zx279133-$profile"
+          for prefix in zwrt-zte-zx279133-zte_f7005mv3 zwrt-zte-zx279132-zte_g7615; do
             files+=("$prefix-initramfs.itb" "$prefix-squashfs-sysupgrade.bin")
           done
           for image in "${files[@]}"; do
             test -s "$image" && test ! -L "$image" || exit 1
           done
           sha256sum "${files[@]}" > SHA256SUMS.txt
+          cat zte_f7005mv3.sha256 zte_g7615.sha256 | cmp - SHA256SUMS.txt
           tag="zwrt-${BUILD_DATE}-${SOURCE_SHA:0:8}-$GITHUB_RUN_NUMBER"
           cat > ../notes.md <<EOF
           [ZWRT next · $SOURCE_SHA](https://github.com/fxfall/ZWRT/commit/$SOURCE_SHA) · [构建日志]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
 
           | 机型 | 文件名标识 | 持久安装要求 |
           | --- | --- | --- |
-          | [F7005MV3](https://github.com/fxfall/ZWRT/blob/$SOURCE_SHA/docs/flashing/ttl-flash-f7005mv3.md) | zte_f7005mv3 | 核对共享 UBI 布局 |
-          | [G7615 V1](https://github.com/fxfall/ZWRT/blob/$SOURCE_SHA/docs/flashing/ttl-flash-g7615.md) | zte_g7615 | 需要兼容的 Syzygy 双 UBI 引导，原厂引导不可直接刷入 |
+          | [F7005MV3](https://github.com/fxfall/ZWRT/blob/$SOURCE_SHA/docs/flashing/ttl-flash-f7005mv3.md) | zx279133-zte_f7005mv3 | 核对共享 UBI 布局 |
+          | [G7615 V1](https://github.com/fxfall/ZWRT/blob/$SOURCE_SHA/docs/flashing/ttl-flash-g7615.md) | zx279132-zte_g7615 | 需要兼容的 Syzygy 双 UBI 引导，原厂引导不可直接刷入 |
 
           initramfs.itb 用于内存启动，squashfs-sysupgrade.bin 用于持久安装。请先核对机型、引导、分区及 SHA256SUMS.txt，备份原配置。自动构建未经实机测试。
           EOF
