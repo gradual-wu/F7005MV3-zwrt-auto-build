@@ -28,6 +28,7 @@ jobs:
     outputs:
       sha: ${{ steps.next.outputs.sha }}
       date: ${{ steps.next.outputs.date }}
+      published: ${{ steps.check.outputs.published }}
     steps:
       - id: next
         name: Resolve one upstream commit for both models
@@ -39,8 +40,27 @@ jobs:
           echo "date=$(TZ=Asia/Shanghai date +%F)" >> "$GITHUB_OUTPUT"
           echo "Upstream: [$sha](https://github.com/fxfall/ZWRT/commit/$sha)" >> "$GITHUB_STEP_SUMMARY"
 
+      - id: check
+        name: Check published ZWRT revisions
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.next.outputs.sha }}
+        run: |
+          # Release tags point to this workflow's repository. Notes link the full upstream SHA.
+          notes=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false and (.tag_name | startswith("zwrt-"))) | .body')
+          published=false
+          if [[ "$notes" == *"(https://github.com/fxfall/ZWRT/commit/$SOURCE_SHA)"* ]]; then
+            published=true
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+          echo "Already released: $published" | tee -a "$GITHUB_STEP_SUMMARY"
+
   build:
     needs: source
+    if: github.event_name != 'schedule' || needs.source.outputs.published == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
