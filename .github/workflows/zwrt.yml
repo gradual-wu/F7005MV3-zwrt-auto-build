@@ -44,23 +44,24 @@ jobs:
           echo "date=$(TZ=Asia/Shanghai date +%F)" >> "$GITHUB_OUTPUT"
           echo "Upstream: [$sha](https://github.com/fxfall/ZWRT/commit/$sha)" >> "$GITHUB_STEP_SUMMARY"
 
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
       - id: check
-        name: Check published ZWRT revisions
-        if: github.event_name != 'workflow_dispatch'
-        shell: bash
+        name: Compare with the previous published firmware
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ steps.next.outputs.sha }}
-        run: |
-          # Release tags point to this workflow's repository. Notes link the full upstream SHA.
-          notes=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | select(.draft == false and .prerelease == false and (.tag_name | startswith("zwrt-"))) | .body')
-          published=false
-          if [[ "$notes" == *"(https://github.com/fxfall/ZWRT/commit/$SOURCE_SHA)"* ]]; then
-            published=true
-          fi
-          echo "published=$published" >> "$GITHUB_OUTPUT"
-          echo "Already released: $published" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/changelog.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && steps.check.outputs.published == 'false')
+        with:
+          name: release-notes
+          path: changes.md
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
 
   build:
     needs: source
@@ -270,6 +271,10 @@ jobs:
           pattern: images-*
           merge-multiple: true
           path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-notes
+          path: notes
       - name: Publish four verified images
         working-directory: out
         shell: bash
@@ -297,6 +302,13 @@ jobs:
           tag="zwrt-${BUILD_DATE}-${SOURCE_SHA:0:8}-$GITHUB_RUN_NUMBER"
           cat > ../notes.md <<EOF
           [ZWRT next · $SOURCE_SHA](https://github.com/fxfall/ZWRT/commit/$SOURCE_SHA) · [构建日志]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+
+          EOF
+          test -s ../notes/changes.md
+          cat ../notes/changes.md >> ../notes.md
+          cat >> ../notes.md <<EOF
+
+          ## 固件说明
 
           | 机型 | 文件名标识 | 持久安装要求 |
           | --- | --- | --- |

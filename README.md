@@ -62,6 +62,14 @@ apk add kmod-usb-net-rtl8152
 - 手动构建可进入 [Actions → ZWRT nightly](https://github.com/gradual-wu/F7005MV3-zwrt-auto-build/actions/workflows/zwrt.yml)，选择 `Run workflow` 和 `main`，即使已有相同版本也会重新构建和发布。推送工作流或脚本改动只检查发布记录和双机型配置。
 - GitHub 可能暂停长期无活动的公开仓库定时任务。若出现暂停提示，请在 Actions 页面重新启用，详见 [GitHub 定时任务说明](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。
 
+## Release 更新清单
+
+每次发布都以上一次正式发布的 ZWRT 固件为基准，跳过草稿和预发布版。工作流从上一版说明首行读取完整的上游提交号，并与本次实际编译的提交比较。生成的清单同时显示在 Actions 的运行摘要和 Release 详情中。
+
+- **ZWRT 上游**列出源码变化。**本仓库构建与配置**比较上次发布标签和本次工作流提交，单独列出插件、打包和自动化等改动。
+- 每条记录保留提交标题并链接到原始提交。修复与回退根据标题关键词及 `Fixes:` 标记自动归类。清单覆盖整个上游项目，可能包含其他机型的变化。
+- 正文最多展示 80 条上游提交和 20 条本仓库提交，附完整对比链接。首次发布、相同源码重编、分叉或回退会分别说明。对比接口暂时不可用时，保留对比链接并继续发布。
+
 ## 构建缓存
 
 每个机型单独缓存下载目录、已安装的主机工具与交叉编译工具链，以及 ccache 编译结果（每款上限 1200 MB）。工作流只在配置、工具源码和宿主环境指纹一致时恢复工具链。缓存命中情况见各个 Cache 步骤，ccache 统计见运行摘要。
