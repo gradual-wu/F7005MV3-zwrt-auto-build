@@ -9,7 +9,9 @@ import subprocess
 UPSTREAM = "fxfall/ZWRT"
 REVISION = re.compile(r"^\[ZWRT next · ([0-9a-f]{40})\]\(https://github\.com/fxfall/ZWRT/commit/\1\)")
 TAG = re.compile(r"zwrt-\d{4}-\d{2}-\d{2}-[0-9a-f]{8}-\d+")
-FIX = re.compile(r"\b(?:fix(?:es|ed)?|bugfix|hotfix|correct|resolve[sd]?|repair|revert)\b|修复|修正|纠正|回退", re.I)
+FIX = re.compile(
+    r"\b(?:fix|fixed|bugfix|hotfix|correct|resolve[sd]?|repair|revert)\b"
+    r"|(?:^|:\s*)fixes\b|修复|修正|纠正|回退", re.I)
 
 
 def published(repo):

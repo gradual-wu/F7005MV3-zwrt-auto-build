@@ -5,7 +5,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from changelog import UPSTREAM, compare, notes, published
+from changelog import UPSTREAM, compare, entry, notes, published
 
 
 BASE = "a" * 40
@@ -27,6 +27,10 @@ class ChangeTests(unittest.TestCase):
             ["2026-12-24", TAG[:-1] + "3", f"Other link (https://github.com/{UPSTREAM}/commit/{HEAD})"],
             ["2026-12-26", "zwrt-staging", header]])
         self.assertEqual(published(REPO), [("2026-12-25", TAG, BASE), ("2026-12-24", TAG[:-1] + "3", None)])
+
+    def test_referencing_fixes_is_not_itself_a_repair(self):
+        self.assertFalse(entry(REPO, item("List upstream fixes and build changes"))[0])
+        self.assertTrue(entry(UPSTREAM, item("zte: fixes incorrect device name"))[0])
 
     @patch("changelog.subprocess.check_output")
     def test_rebuild_and_first_release(self, gh):
