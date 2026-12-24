@@ -5,6 +5,10 @@ on:
     - cron: '0 16 * * *' # 00:00 Asia/Shanghai (UTC+8)
   workflow_dispatch:
     inputs:
+      all_kmods:
+        description: '额外编译所有可选 kmod 并放入软件源'
+        type: boolean
+        default: true
       clean:
         description: '跳过所有缓存，执行干净构建'
         type: boolean
@@ -68,6 +72,7 @@ jobs:
       matrix:
         profile: [zte_f7005mv3, zte_g7615]
     env:
+      ALL_KMODS: ${{ github.event_name != 'workflow_dispatch' || inputs.all_kmods }}
       CCACHE_MAXSIZE: 1200M
       CCACHE_COMPILERCHECK: content
       PROFILE: ${{ matrix.profile }}
@@ -122,9 +127,19 @@ jobs:
           CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
           CONFIG_PACKAGE_luci-app-statistics=y
           CONFIG_PACKAGE_luci-i18n-statistics-zh-cn=y
+          CONFIG_USE_APK=y
+          CONFIG_SIGNED_PACKAGES=y
+          CONFIG_PACKAGE_luci-app-openclash=y
+          CONFIG_PACKAGE_luci-compat=y
+          CONFIG_PACKAGE_kmod-inet-diag=y
+          CONFIG_PACKAGE_kmod-tun=y
+          CONFIG_PACKAGE_kmod-nft-tproxy=y
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
           EOF
+          if [[ "$ALL_KMODS" == true ]]; then
+            echo 'CONFIG_ALL_KMODS=y' >> .config
+          fi
           cp .config ../seed.config
           make defconfig
           while read -r setting; do
@@ -132,6 +147,18 @@ jobs:
           done < ../seed.config
           grep -Fxq 'CONFIG_PACKAGE_zte-pon-tools=y' .config
           grep -Fxq 'CONFIG_PACKAGE_luci-app-zte-pon=y' .config
+          for dep in firewall4 dnsmasq-full dnsmasq_full_nftset bash ca-bundle ip-full ruby ruby-yaml unzip; do
+            grep -Fxq "CONFIG_PACKAGE_$dep=y" .config || { echo "::error::Missing $dep"; exit 1; }
+          done
+          if [[ "$ALL_KMODS" == true ]]; then
+            grep -c '^CONFIG_PACKAGE_kmod-.*=m$' .config
+          fi
+          # Keep the upstream customfeeds.list intact across sysupgrades.
+          feed="kmods-$PROFILE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p files/etc/apk/repositories.d
+          echo "https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/$feed/packages.adb" \
+            > files/etc/apk/repositories.d/zwrt-kmods.list
+          cat files/etc/apk/repositories.d/zwrt-kmods.list
       - name: Identify compatible host tools and cross compiler
         id: cache
         working-directory: zwrt
@@ -217,6 +244,9 @@ jobs:
       - name: Verify device profile and image digests
         if: github.event_name != 'push'
         run: python3 scripts/collect.py "$PROFILE" zwrt/bin/targets/zte/zx279133 out
+      - name: Verify signed APK index and archive the matching feed
+        if: github.event_name != 'push'
+        run: bash scripts/kmods.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.event_name != 'push'
         with:
@@ -258,6 +288,12 @@ jobs:
           done
           sha256sum "${files[@]}" > SHA256SUMS.txt
           cat zte_f7005mv3.sha256 zte_g7615.sha256 | cmp - SHA256SUMS.txt
+          for profile in zte_f7005mv3 zte_g7615; do
+            archives=(kmods-"$profile"-"$GITHUB_RUN_ID"-*.tar.zst)
+            [[ ${#archives[@]} == 1 && -s ${archives[0]} && ! -L ${archives[0]} ]]
+            sha256sum "${archives[0]}" >> SHA256SUMS.txt
+            files+=("${archives[0]}")
+          done
           tag="zwrt-${BUILD_DATE}-${SOURCE_SHA:0:8}-$GITHUB_RUN_NUMBER"
           cat > ../notes.md <<EOF
           [ZWRT next · $SOURCE_SHA](https://github.com/fxfall/ZWRT/commit/$SOURCE_SHA) · [构建日志]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
@@ -267,10 +303,21 @@ jobs:
           | [F7005MV3](https://github.com/fxfall/ZWRT/blob/$SOURCE_SHA/docs/flashing/ttl-flash-f7005mv3.md) | zx279133-zte_f7005mv3 | 核对共享 UBI 布局 |
           | [G7615 V1](https://github.com/fxfall/ZWRT/blob/$SOURCE_SHA/docs/flashing/ttl-flash-g7615.md) | zx279132-zte_g7615 | 需要兼容的 Syzygy 双 UBI 引导，原厂引导不可直接刷入 |
 
-          两款机型均内置 tcpdump、iperf3、htop、curl、nano、LuCI 网页终端和系统统计图表。
+          两款机型均内置 tcpdump、iperf3、htop、curl、nano、LuCI 网页终端、系统统计图表和 ZWRT 自带的 OpenClash（默认关闭，不含代理核心和订阅）。
+
+          固件已配置本批次专属的 APK 源。Pages 部署后可用 apk update 刷新。离线使用请解压本次发布中对应机型的 kmods 压缩包，勿混用其他批次。
 
           initramfs.itb 用于内存启动，squashfs-sysupgrade.bin 用于持久安装。请先核对机型、引导、分区及 SHA256SUMS.txt，备份原配置。自动构建未经实机测试。
           EOF
           gh release create "$tag" --target "$GITHUB_SHA" \
             --title "ZWRT $BUILD_DATE · F7005MV3 / G7615 V1 · ${SOURCE_SHA:0:8}" \
             --notes-file ../notes.md "${files[@]}" SHA256SUMS.txt
+
+  pages:
+    needs: release
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml

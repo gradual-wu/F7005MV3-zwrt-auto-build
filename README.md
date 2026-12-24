@@ -14,7 +14,7 @@
 | [中兴 ZXHN F7005MV3](https://github.com/fxfall/ZWRT/blob/next/docs/flashing/ttl-flash-f7005mv3.md) | `zx279133-zte_f7005mv3` | ZX279133，共享 UBI 分区布局 |
 | [中兴 ZXHN G7615 V1](https://github.com/fxfall/ZWRT/blob/next/docs/flashing/ttl-flash-g7615.md) | `zx279132-zte_g7615` | ZX279132，需兼容的 Syzygy 双 UBI 引导，原厂引导不可直接刷入持久包 |
 
-每个 Release 包含四份固件和 `SHA256SUMS.txt`。两款机型共用上游 `zte/zx279133` 编译目录，文件名按各自的芯片区分。请按**机型标识**选择。G7615 V1 与 G7615A、G7615 V2、G7615AV5 的固件不能混用。
+新版 Release 包含四份固件、两个机型各自的 APK 源压缩包和 `SHA256SUMS.txt`。两款机型共用上游 `zte/zx279133` 编译目录，文件名按各自的芯片区分。请按**机型标识**选择。G7615 V1 与 G7615A、G7615 V2、G7615AV5 的固件不能混用。
 
 - `*-initramfs.itb` 用于内存启动测试。
 - `*-squashfs-sysupgrade.bin` 用于持久安装。先备份设备并核对引导、分区及校验值。自动构建未经实机验证。
@@ -31,6 +31,28 @@
 | 系统管理 | `htop`、`curl`、`nano` | 查看进程、请求网络资源和编辑文件 |
 | 网页终端 | `luci-app-ttyd` 和简体中文语言包 | 上游默认使用 `@lan` 和 `/bin/login`，请先设置系统密码 |
 | 系统监控 | `luci-app-statistics` 和简体中文语言包 | 通过 collectd 和 RRDTool 绘制 CPU、内存、负载和接口统计图表。数据默认保存在 `/tmp/rrd`，重启后清空 |
+| OpenClash | `luci-app-openclash` | 使用 ZWRT 锁定的 LuCI 软件源版本和依赖，默认关闭。未预装代理核心、订阅或个人配置 |
+
+OpenClash 版本随 ZWRT 的 `feeds.conf.default` 更新。使用前在 LuCI 中下载匹配的核心并配置订阅。光猫只做二层桥接时，安装插件不会自动代理主路由的拨号流量。
+
+## 专属 kmod 软件源
+
+参考 [ZWRT 教程第 7 节](https://github.com/fxfall/ZWRT/issues/269)。每次正式编译使用各机型本次生成的签名索引与软件包，保留原来的系统源和 `customfeeds.list`。固件内的 `/etc/apk/repositories.d/zwrt-kmods.list` 指向本机型、本次构建的 [GitHub Pages 目录](https://gradual-wu.github.io/F7005MV3-zwrt-auto-build/)。无需手工添加公钥或关闭签名检查。
+
+定时构建和手动构建默认启用 `CONFIG_ALL_KMODS=y`。可选模块编译成独立 APK，固件仍内置机型和插件所需的模块。手动运行时取消 `all_kmods` 可仅发布该配置实际编译的软件包。包含完整模块的构建需要更长时间和更多磁盘空间。
+
+设备可以联网且 Pages 部署成功后，在光猫终端运行以下命令。最后一行以 USB 网卡驱动为例，仅在需要时执行。
+
+```sh
+cat /etc/apk/repositories.d/zwrt-kmods.list
+apk update
+apk search 'kmod-usb-net-*'
+apk add kmod-usb-net-rtl8152
+```
+
+- 工作流核对固件内的公钥与源地址，验证 `packages.adb` 签名，并通过该索引读取 `kmod-tun`。Release 里的 `kmods-机型-运行ID-重试序号.tar.zst` 包含 `packages/`，和对应固件一起列入 SHA-256 清单。不同机型、不同构建批次的模块不能混用。
+- [Pages 工作流](.github/workflows/pages.yml) 在发布成功后自动部署，最多保留最近 3 批完整软件源，总文件大小限制为 850 MiB。需要重建站点时，可单独运行 `ZWRT kmod feeds`，无需重编固件。首次使用或 Fork 时，需把仓库 Settings → Pages → Source 设为 GitHub Actions。
+- 旧版源下线或光猫无法访问 GitHub 时，在局域网电脑下载对应 Release 的压缩包并核对校验值，运行 `tar --zstd -xf 文件名.tar.zst`，然后用 `python3 -m http.server 8000 --directory packages` 提供文件。将光猫 `zwrt-kmods.list` 中的地址换成 `http://电脑的局域网地址:8000/packages.adb` 后执行 `apk update`。仅在可信局域网临时使用，操作完成后停止文件服务。
 
 ## 构建与发布
 
