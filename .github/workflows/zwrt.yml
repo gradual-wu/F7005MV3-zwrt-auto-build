@@ -14,6 +14,7 @@ on:
     paths:
       - .github/workflows/zwrt.yml
       - scripts/**
+      - travel/**
 
 permissions:
   contents: read
@@ -28,16 +29,19 @@ jobs:
     outputs:
       sha: ${{ steps.next.outputs.sha }}
       date: ${{ steps.next.outputs.date }}
+      build_id: ${{ steps.next.outputs.build_id }}
       published: ${{ steps.check.outputs.published }}
     steps:
       - id: next
-        name: Resolve one upstream commit for both models
+        name: Resolve one upstream commit for all three builds
         shell: bash
         run: |
           sha=$(git ls-remote --exit-code https://github.com/fxfall/ZWRT.git refs/heads/next | cut -f1)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "date=$(TZ=Asia/Shanghai date +%F)" >> "$GITHUB_OUTPUT"
+          day=$(TZ=Asia/Shanghai date +%F)
+          echo "date=$day" >> "$GITHUB_OUTPUT"
+          echo "build_id=${day:2:2}${day:5:2}${day:8:2}-${sha:0:8}" >> "$GITHUB_OUTPUT"
           echo "Upstream: [$sha](https://github.com/fxfall/ZWRT/commit/$sha)" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -53,7 +57,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && steps.check.outputs.published == 'false')
         with:
-          name: release-notes
+          name: release-notes-${{ steps.next.outputs.build_id }}
           path: changes.md
           if-no-files-found: error
           retention-days: 3
@@ -67,18 +71,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [zte_f7005mv3, zte_g7615]
+        include:
+          - profile: zte_f7005mv3
+            variant: zte_f7005mv3
+          - profile: zte_g7615
+            variant: zte_g7615
+          - profile: zte_g7615
+            variant: zte_g7615-travel
     env:
       CCACHE_MAXSIZE: 1200M
       CCACHE_COMPILERCHECK: content
       PROFILE: ${{ matrix.profile }}
+      VARIANT: ${{ matrix.variant }}
+      BUILD_ID: ${{ needs.source.outputs.build_id }}
       SOURCE_SHA: ${{ needs.source.outputs.sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Check image collection for both SoCs
-        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+      - name: Check publication logic and travel scripts
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py' -v
+          for file in travel/*.sh; do bash -n "$file"; done
+          for file in travel/overlay/etc/uci-defaults/* travel/overlay/usr/sbin/*; do sh -n "$file"; done
       - name: Prepare hosted runner
         shell: bash
         run: |
@@ -105,6 +120,9 @@ jobs:
           git fetch --no-tags --depth=1 origin "$SOURCE_SHA"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          if [[ $VARIANT == zte_g7615-travel ]]; then
+            bash ../travel/prepare.sh "$PWD"
+          fi
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           cat > .config <<EOF
@@ -126,6 +144,9 @@ jobs:
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
           EOF
+          if [[ $VARIANT == zte_g7615-travel ]]; then
+            cp ../travel/seed.config .config
+          fi
           cp .config ../seed.config
           make defconfig
           while read -r setting; do
@@ -148,14 +169,14 @@ jobs:
                 target/linux/zte/Makefile target/linux/zte/zx279133/target.mk
             } | sha256sum | cut -d' ' -f1
           )
-          echo "key=v1-ubuntu24-${{ runner.arch }}-$PROFILE-$fingerprint" >> "$GITHUB_OUTPUT"
+          echo "key=v1-ubuntu24-${{ runner.arch }}-$VARIANT-$fingerprint" >> "$GITHUB_OUTPUT"
       - name: Cache downloaded source archives
         if: github.event_name != 'push' && !inputs.clean
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: zwrt/dl
-          key: dl-v1-${{ matrix.profile }}-${{ env.SOURCE_SHA }}
-          restore-keys: dl-v1-${{ matrix.profile }}-
+          key: dl-v1-${{ matrix.variant }}-${{ env.SOURCE_SHA }}
+          restore-keys: dl-v1-${{ matrix.variant }}-
       - name: Cache installed host tools and GCC
         id: toolchain
         if: github.event_name != 'push' && !inputs.clean
@@ -217,11 +238,15 @@ jobs:
           done < ../requested.txt
       - name: Verify device profile and image digests
         if: github.event_name != 'push'
-        run: python3 scripts/collect.py "$PROFILE" zwrt/bin/targets/zte/zx279133 out
+        run: |
+          python3 scripts/collect.py "$VARIANT" "$BUILD_ID" zwrt/bin/targets/zte/zx279133 out
+          if [[ $VARIANT == zte_g7615-travel ]]; then
+            bash travel/verify.sh zwrt
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.event_name != 'push'
         with:
-          name: images-${{ matrix.profile }}
+          name: images-${{ matrix.variant }}-${{ env.BUILD_ID }}
           path: out/
           if-no-files-found: error
           retention-days: 3
@@ -238,31 +263,38 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: images-*
+          pattern: images-*-${{ needs.source.outputs.build_id }}
           merge-multiple: true
           path: out
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: release-notes
+          name: release-notes-${{ needs.source.outputs.build_id }}
           path: notes
-      - name: Publish four verified images
+      - name: Publish six verified images
         working-directory: out
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           SOURCE_SHA: ${{ needs.source.outputs.sha }}
+          BUILD_ID: ${{ needs.source.outputs.build_id }}
           BUILD_DATE: ${{ needs.source.outputs.date }}
         run: |
           files=()
-          for prefix in zwrt-zte-zx279133-zte_f7005mv3 zwrt-zte-zx279132-zte_g7615; do
+          sums=()
+          for variant in zte_f7005mv3 zte_g7615 zte_g7615-travel; do
+            soc=zx279132
+            if [[ $variant == zte_f7005mv3 ]]; then soc=zx279133; fi
+            prefix="zwrt-zte-${soc}-${variant}-$BUILD_ID"
             files+=("$prefix-initramfs.itb" "$prefix-squashfs-sysupgrade.bin")
+            sums+=("$variant-$BUILD_ID.sha256")
           done
-          for image in "${files[@]}"; do
-            test -s "$image" && test ! -L "$image" || exit 1
+          for file in "${files[@]}" "${sums[@]}"; do
+            test -s "$file" && test ! -L "$file" || exit 1
           done
-          sha256sum "${files[@]}" > SHA256SUMS.txt
-          cat zte_f7005mv3.sha256 zte_g7615.sha256 | cmp - SHA256SUMS.txt
+          checksum="SHA256SUMS-$BUILD_ID.txt"
+          sha256sum "${files[@]}" > "$checksum"
+          cat "${sums[@]}" | cmp - "$checksum"
           tag="zwrt-${BUILD_DATE}-${SOURCE_SHA:0:8}-$GITHUB_RUN_NUMBER"
           cat > ../notes.md <<EOF
           [ZWRT next · $SOURCE_SHA](https://github.com/fxfall/ZWRT/commit/$SOURCE_SHA) · [构建日志]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
@@ -278,11 +310,13 @@ jobs:
           | --- | --- | --- |
           | [F7005MV3](https://github.com/fxfall/ZWRT/blob/$SOURCE_SHA/docs/flashing/ttl-flash-f7005mv3.md) | zx279133-zte_f7005mv3 | 核对共享 UBI 布局 |
           | [G7615 V1](https://github.com/fxfall/ZWRT/blob/$SOURCE_SHA/docs/flashing/ttl-flash-g7615.md) | zx279132-zte_g7615 | 需要兼容的 Syzygy 双 UBI 引导，原厂引导不可直接刷入 |
+          | G7615 V1 出差版 | zx279132-zte_g7615-travel | 同上，原厂机仅可测试内存版 |
 
-          两款机型均内置 tcpdump、iperf3、htop、curl、nano、LuCI 网页终端和系统统计图表。
+          文件名包含北京时间构建日期与 ZWRT 提交号 $BUILD_ID。两款普通版保留网页终端和系统统计。
+          出差版含 Prism + mihomo-zte、OpenClash + 官方 Mihomo、EasyTier、Travelmate。默认关闭代理和 Wi-Fi。管理地址 192.168.88.1，接 LAN2–4。请先阅读[出差版说明]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/travel/README.md)。
 
-          initramfs.itb 用于内存启动，squashfs-sysupgrade.bin 用于持久安装。请先核对机型、引导、分区及 SHA256SUMS.txt，备份原配置。自动构建未经实机测试。
+          initramfs.itb 用于内存启动，squashfs-sysupgrade.bin 用于持久安装。请先核对机型、引导、分区及 $checksum，备份原配置。自动构建未经实机测试。
           EOF
           gh release create "$tag" --target "$GITHUB_SHA" \
-            --title "ZWRT $BUILD_DATE · F7005MV3 / G7615 V1 · ${SOURCE_SHA:0:8}" \
-            --notes-file ../notes.md "${files[@]}" SHA256SUMS.txt
+            --title "ZWRT $BUILD_DATE · F7005MV3 / G7615 V1 普通版与出差版 · ${SOURCE_SHA:0:8}" \
+            --notes-file ../notes.md "${files[@]}" "$checksum"

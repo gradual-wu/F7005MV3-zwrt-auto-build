@@ -1,0 +1,23 @@
+#!/bin/sh
+# Read-only local checks. Do not print peers, secrets, public IPs or subscription URLs.
+printf 'Board: %s   kernel: %s\n' "$(cat /tmp/sysinfo/board_name)" "$(uname -r)"
+for intf in lan wan wwan usbwan direct; do
+    state="$(ubus call network.interface."$intf" status 2>/dev/null)"
+    up="$(printf '%s' "$state" | jsonfilter -e '@.up' 2>/dev/null)"
+    dev="$(printf '%s' "$state" | jsonfilter -e '@.l3_device' 2>/dev/null)"
+    printf '%-9s up=%-6s device=%s\n' "$intf" "${up:-n/a}" "${dev:--}"
+done
+for app in prism openclash easytier; do
+    if /etc/init.d/"$app" running >/dev/null 2>&1; then status=running; else status=inactive; fi
+    printf '%-10s %s\n' "$app" "$status"
+done
+for dev in tun0 prism0 utun; do
+    dir=/sys/class/net/$dev/statistics
+    [ -r "$dir/rx_bytes" ] || continue
+    printf '%s rx_bytes=%s tx_bytes=%s\n' "$dev" "$(cat "$dir/rx_bytes")" "$(cat "$dir/tx_bytes")"
+done
+uci -q get firewall.travel_home.dest_ip >/dev/null && echo "Home routes configured" || echo "Home routes not configured"
+for path in /sys/bus/platform/devices/*.ethernet/npu_tun; do
+    [ -r "$path" ] || continue
+    tr ' ' '\n' <"$path" | grep -E '^(enabled|active|ppu_armed|bound_dev|rx_xmit_packets|rx_route_hits|tx_dl_direct_pkts|rx_fallbacks|rx_ring_drops)='
+done

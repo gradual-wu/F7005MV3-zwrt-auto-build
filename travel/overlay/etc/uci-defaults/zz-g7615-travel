@@ -1,0 +1,130 @@
+#!/bin/sh
+# Only provision a fresh G7615. Leave saved networks alone on upgrade.
+case "$(cat /tmp/sysinfo/board_name)" in zte,g7615|zte,g7615-ct|zte,g7615-cu) ;; *) exit 0;; esac
+[ "$(uci -q get system.@system[0].travel_init)" != 1 ] || exit 0
+[ "$(uci -q get network.lan.ipaddr)" = 192.168.1.1 ] || exit 0
+[ "$(uci -q get network.lan.device)" = br-lan ] || exit 0
+[ -z "$(uci -q get network.wan)" ] || exit 0
+[ -z "$(uci -q get network.direct)" ] || exit 0
+find_section() {
+    local section
+    for section in $(uci -q show "$1" | sed -n "s/=\($2\)$//p"); do
+        if [ "$(uci -q get "$section.name")" = "$3" ]; then echo "$section"; return 0; fi
+    done
+    return 1
+}
+bridge=$(find_section network device br-lan) || exit 1
+wan_zone=$(find_section firewall zone wan) || exit 1
+ports="$(uci -q get "$bridge.ports")"
+for port in lan1 lan2 lan3 lan4; do
+    case " $ports " in *" $port "*) ;; *) exit 1;; esac
+done
+# Keep the three gigabit ports available for local administration.
+uci -q del_list "$bridge.ports=lan1" || exit 1
+case " $(uci -q get "$bridge.ports") " in *" lan1 "*) exit 1;; esac
+uci -q set "$wan_zone.input=REJECT"
+uci -q set "$wan_zone.forward=REJECT"
+uci -q set "$wan_zone.masq=1"
+for iface in wan wwan usbwan; do
+    case " $(uci -q get "$wan_zone.network") " in
+        *" $iface "*) ;;
+        *) uci add_list "$wan_zone.network=$iface";;
+    esac
+done
+uci -q batch <<'UCI'
+set firewall.@defaults[0].fullcone='0'
+set travelmate.global.trm_iface='wwan'
+set network.lan.ipaddr='192.168.88.1'
+set network.lan.auto='1'
+set network.wan=interface
+set network.wan.device='lan1'
+set network.wan.proto='dhcp'
+set network.wan.metric='10'
+set network.wwan=interface
+set network.wwan.proto='dhcp'
+set network.wwan.metric='20'
+set network.usbwan=interface
+set network.usbwan.device='usb0'
+set network.usbwan.proto='dhcp'
+set network.usbwan.metric='30'
+set network.direct_br=device
+set network.direct_br.type='bridge'
+set network.direct_br.name='br-direct'
+set network.direct=interface
+set network.direct.device='br-direct'
+set network.direct.proto='static'
+set network.direct.ipaddr='192.168.89.1'
+set network.direct.netmask='255.255.255.0'
+set dhcp.direct=dhcp
+set dhcp.direct.interface='direct'
+set dhcp.direct.start='100'
+set dhcp.direct.limit='100'
+set dhcp.direct.leasetime='6h'
+set firewall.direct=zone
+set firewall.direct.name='direct'
+add_list firewall.direct.network='direct'
+set firewall.direct.input='REJECT'
+set firewall.direct.output='ACCEPT'
+set firewall.direct.forward='REJECT'
+set firewall.direct_dns=rule
+set firewall.direct_dns.name='Direct-DNS'
+set firewall.direct_dns.src='direct'
+set firewall.direct_dns.proto='tcp udp'
+set firewall.direct_dns.dest_port='53'
+set firewall.direct_dns.target='ACCEPT'
+set firewall.direct_dhcp=rule
+set firewall.direct_dhcp.name='Direct-DHCP'
+set firewall.direct_dhcp.src='direct'
+set firewall.direct_dhcp.proto='udp'
+set firewall.direct_dhcp.dest_port='67'
+set firewall.direct_dhcp.target='ACCEPT'
+set firewall.direct_wan=forwarding
+set firewall.direct_wan.src='direct'
+set firewall.direct_wan.dest='wan'
+set firewall.travel_et=zone
+set firewall.travel_et.name='travel_et'
+add_list firewall.travel_et.device='tun0'
+set firewall.travel_et.input='REJECT'
+set firewall.travel_et.output='ACCEPT'
+set firewall.travel_et.forward='REJECT'
+set firewall.travel_et.masq='1'
+set firewall.travel_et.mtu_fix='1'
+set firewall.travel_home=rule
+set firewall.travel_home.enabled='0'
+set firewall.travel_home.name='Travel-to-Home'
+set firewall.travel_home.src='lan'
+set firewall.travel_home.dest='travel_et'
+set firewall.travel_home.family='ipv4'
+set firewall.travel_home.proto='all'
+set firewall.travel_home.target='ACCEPT'
+set firewall.travel_guard=rule
+set firewall.travel_guard.enabled='0'
+set firewall.travel_guard.name='Keep-Home-off-WAN'
+set firewall.travel_guard.src='*'
+set firewall.travel_guard.dest='wan'
+set firewall.travel_guard.family='ipv4'
+set firewall.travel_guard.proto='all'
+set firewall.travel_guard.target='REJECT'
+set easytier.@easytier[0].enabled='0'
+set easytier.@easytier[0].auto_config_firewall='0'
+set easytier.@easytier[0].auto_config_interface='0'
+set easytier.@easytier[0].tunname='tun0'
+set easytier.@easytier[0].interface_netmask='255.255.255.0'
+set easytier.@easytier[0].ip_dhcp='1'
+set prism.config.enabled='0'
+set prism.config.core_mode='custom'
+set prism.config.core_path='/usr/bin/mihomo-zte'
+set prism.config.acl_mode='blacklist'
+add_list prism.config.bypass_lan_ips='192.168.89.0/24'
+set openclash.config.enable='0'
+set openclash.config.router_self_proxy='0'
+set openclash.config.lan_ac_mode='0'
+add_list openclash.config.lan_ac_black_ips='192.168.89.0/24'
+set system.@system[0].hostname='G7615-Travel'
+UCI
+[ "$?" = 0 ] || exit 1
+for section in $(uci -q show wireless | sed -n 's/=wifi-device$//p'); do
+    uci -q set "$section.disabled=1"
+done
+uci set system.@system[0].travel_init=1
+exit 0

@@ -5,7 +5,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from changelog import UPSTREAM, compare, entry, notes, published
+from changelog import UPSTREAM, complete, compare, entry, notes, published
 
 
 BASE = "a" * 40
@@ -22,11 +22,11 @@ class ChangeTests(unittest.TestCase):
     @patch("changelog.subprocess.check_output")
     def test_latest_published_header_only(self, gh):
         header = f"[ZWRT next · {BASE}](https://github.com/{UPSTREAM}/commit/{BASE})"
-        gh.return_value = "\n".join(json.dumps(row) for row in [
+        gh.return_value = "\n".join(json.dumps(row + [[]]) for row in [
             ["2026-12-25", TAG, header],
             ["2026-12-24", TAG[:-1] + "3", f"Other link (https://github.com/{UPSTREAM}/commit/{HEAD})"],
             ["2026-12-26", "zwrt-staging", header]])
-        self.assertEqual(published(REPO), [("2026-12-25", TAG, BASE), ("2026-12-24", TAG[:-1] + "3", None)])
+        self.assertEqual(published(REPO), [("2026-12-25", TAG, BASE, False), ("2026-12-24", TAG[:-1] + "3", None, False)])
 
     def test_referencing_fixes_is_not_itself_a_repair(self):
         self.assertFalse(entry(REPO, item("List upstream fixes and build changes"))[0])
@@ -43,7 +43,7 @@ class ChangeTests(unittest.TestCase):
         gh.return_value = json.dumps(dict(total_commits=4, behind_by=0, commits=[
             item("feat: new page"), item("zte: fix wifi"), item("修复界面"),
             item("restore link\n\nFixes: 1111111")]))
-        result = notes([("2026-12-24", TAG, BASE)], HEAD, REPO, HEAD)
+        result = notes([("2026-12-24", TAG, BASE, False)], HEAD, REPO, HEAD)
         self.assertIn(f"{UPSTREAM}/compare/{BASE}...{HEAD}", result)
         self.assertIn(f"{REPO}/compare/{TAG}...{HEAD}", result)
         self.assertIn(f"{UPSTREAM}/commit/{HEAD}", result)
@@ -68,3 +68,13 @@ class ChangeTests(unittest.TestCase):
             result = compare(UPSTREAM, BASE, HEAD, "ZWRT", 80)
         self.assertIn("暂时无法", result)
         self.assertIn(f"/compare/{BASE}...{HEAD}", result)
+
+    def test_skip_only_complete_releases(self):
+        assets = ["SHA256SUMS-261224-aaaaaaaa.txt"]
+        for model in ("zx279133-zte_f7005mv3", "zx279132-zte_g7615", "zx279132-zte_g7615-travel"):
+            for suffix in ("initramfs.itb", "squashfs-sysupgrade.bin"):
+                assets.append(f"zwrt-zte-{model}-261224-aaaaaaaa-{suffix}")
+        self.assertTrue(complete(TAG, BASE, assets))
+        self.assertFalse(complete(TAG, HEAD, assets))
+        for file in assets:
+            self.assertFalse(complete(TAG, BASE, set(assets) - {file}))

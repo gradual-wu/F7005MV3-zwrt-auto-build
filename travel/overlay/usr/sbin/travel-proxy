@@ -1,0 +1,88 @@
+#!/bin/sh
+# Change the active frontend without copying either subscription or credentials.
+set -eu
+fail() { echo "$*" >&2; exit 1; }
+flag() {
+    case "$1" in
+        prism) echo prism.config.enabled ;;
+        openclash) echo openclash.config.enable ;;
+    esac
+}
+enabled() { [ "$(uci -q get "$(flag "$1")")" = 1 ]; }
+service_cmd() { "/etc/init.d/$1" "$2" 9>&-; }
+running() { service_cmd "$1" running >/dev/null 2>&1; }
+show() {
+    for app in prism openclash; do
+        state=stopped
+        if running "$app"; then state=running; fi
+        printf '%s  enabled=%s  %s\n' "$app" "$(uci -q get "$(flag "$app")" || echo '?')" "$state"
+    done
+}
+set_flag() {
+    uci set "$(flag "$1")=$2" && uci commit "$1"
+}
+stop_one() {
+    if enabled "$1" || running "$1"; then
+        set_flag "$1" 0 || fail "Could not disable $1"
+        service_cmd "$1" stop || fail "Stop failed: $1. No other service started."
+        n=0
+        while running "$1"; do
+            [ "$n" -lt 15 ] || fail "$1 still running. No other service started."
+            sleep 1
+            n=$((n+1))
+        done
+    fi
+}
+target=${1:-status}
+case "$target" in
+    status) show; exit 0 ;;
+    prism) other=openclash ;;
+    openclash) other=prism ;;
+    off) ;;
+    *) fail "Usage: travel-proxy [status|prism|openclash|off]" ;;
+esac
+exec 9>/var/lock/travel-proxy.lock
+flock -n 9 || fail "Switch already in progress"
+for app in prism openclash; do
+    [ -x "/etc/init.d/$app" ] || fail "$app init script missing"
+    uci -q get "$(flag "$app")" >/dev/null || fail "$app settings missing"
+    [ -z "$(uci -q changes "$app")" ] || fail "Save or revert pending $app edits in LuCI first."
+done
+if [ "$target" = off ]; then
+    stop_one prism
+    stop_one openclash
+    show
+    exit 0
+fi
+# Preflight before touching the current service.
+if [ "$target" = prism ]; then
+    profile=$(uci -q get prism.config.active_profile || true)
+    core=/usr/bin/mihomo-zte
+else
+    profile=$(uci -q get openclash.config.config_path || true)
+    core=/etc/openclash/core/clash_meta
+fi
+[ -f "$profile" ] && [ -s "$profile" ] || fail "Import and select a $target profile in LuCI first."
+[ -x "$core" ] || fail "$target core unavailable"
+stop_one "$other"
+if enabled "$target" && running "$target"; then show; exit 0; fi
+stop_one "$target"
+if [ "$target" = prism ]; then
+    uci set prism.config.core_type=mihomo
+    uci set prism.config.core_mode=custom
+    uci set prism.config.core_path=/usr/bin/mihomo-zte
+fi
+set_flag "$target" 1 || fail "Could not enable $target"
+if service_cmd "$target" start; then
+    n=0
+    while [ "$n" -lt 30 ]; do
+        if running "$target"; then
+            sleep 2
+            if running "$target" && ! running "$other"; then show; exit 0; fi
+        fi
+        sleep 1
+        n=$((n+1))
+    done
+fi
+stop_one "$target"
+fail "$target did not start cleanly. Check LuCI logs or run travel-proxy $other."

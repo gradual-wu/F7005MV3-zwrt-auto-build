@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from collect import VARIANTS, filenames
+
 UPSTREAM = "fxfall/ZWRT"
 REVISION = re.compile(r"^\[ZWRT next · ([0-9a-f]{40})\]\(https://github\.com/fxfall/ZWRT/commit/\1\)")
 TAG = re.compile(r"zwrt-\d{4}-\d{2}-\d{2}-[0-9a-f]{8}-\d+")
@@ -14,18 +16,29 @@ FIX = re.compile(
     r"|(?:^|:\s*)fixes\b|修复|修正|纠正|回退", re.I)
 
 
+def complete(tag, sha, assets):
+    _, year, month, day, revision, _ = tag.split("-")
+    if not sha or revision != sha[:8]:
+        return False
+    build = f"{year[-2:]}{month}{day}-{revision}"
+    needed = {name for variant in VARIANTS for name in filenames(variant, build)}
+    needed.add(f"SHA256SUMS-{build}.txt")
+    return needed.issubset(assets)
+
+
 def published(repo):
     # Only the first line identifies the firmware. Other commit links are changelog entries.
     query = ('.[] | select(.draft == false and .prerelease == false and (.tag_name | startswith("zwrt-")))'
-             ' | [.published_at, .tag_name, ((.body // "") | split("\\n")[0])] | @json')
+             ' | [.published_at, .tag_name, ((.body // "") | split("\\n")[0]), [.assets[] | select(.state == "uploaded" and .size > 0) | .name]] | @json')
     data = subprocess.check_output(["gh", "api", "--paginate", f"repos/{repo}/releases?per_page=100",
                                     "--jq", query], text=True)
     releases = []
     for line in data.splitlines():
-        date, tag, header = json.loads(line)
+        date, tag, header, assets = json.loads(line)
         if date and TAG.fullmatch(tag):
             match = REVISION.match(header)
-            releases.append((date, tag, match[1] if match else None))
+            sha = match[1] if match else None
+            releases.append((date, tag, sha, complete(tag, sha, assets)))
     return sorted(releases, reverse=True)
 
 
@@ -80,7 +93,7 @@ def compare(repo, base, head, label, limit):
 def notes(releases, source, repo, builder):
     if not releases:
         return "## 本次更新\n\n首次发布，暂无上一版可供对比。"
-    _, tag, base = releases[0]
+    _, tag, base, _ = releases[0]
     previous = f"[{tag}](https://github.com/{repo}/releases/tag/{tag})"
     upstream = (compare(UPSTREAM, base, source, "ZWRT 上游", 80) if base else
                 "### ZWRT 上游\n\n上次发布缺少可识别的上游提交号，无法自动对比。")
@@ -99,7 +112,7 @@ def main():
             raise  # A failed lookup must never cause a duplicate scheduled build.
         print("::warning::Release history unavailable for manual build")
         releases = None
-    seen = any(sha == source for _, _, sha in releases or [])
+    seen = any(sha == source and full for _, _, sha, full in releases or [])
     print(f"Published revision: {seen}, previous tag: {releases[0][1] if releases else 'none'}")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         print(f"published={str(seen).lower()}", file=out)

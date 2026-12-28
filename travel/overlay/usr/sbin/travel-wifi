@@ -1,0 +1,46 @@
+#!/bin/sh
+# Interactive local provisioning after setting a router password.
+set -eu
+[ -t 0 ] && [ -t 1 ] || { echo 'Run from a private interactive terminal.' >&2; exit 1; }
+awk -F: '$1=="root" && length($2)>12 && $2 !~ /^[!*]/ {found=1} END {exit !found}' /etc/shadow || { echo 'Set a root password with passwd first.' >&2; exit 1; }
+[ "$(uci -q get system.@system[0].travel_init)" = 1 ] || { echo 'Travel defaults unavailable.' >&2; exit 1; }
+[ -z "$(uci changes wireless)" ] || { echo 'Apply pending wireless changes first.' >&2; exit 1; }
+radios=$(uci -q show wireless | sed -n 's/^wireless\.\([a-zA-Z0-9_]*\)=wifi-device$/\1/p')
+[ -n "$radios" ] || { echo 'No radios detected. Check calibration and drivers.' >&2; exit 1; }
+echo 'Create or rotate the two wireless passwords and reload Wi-Fi? Type yes to continue.'
+read -r answer
+[ "$answer" = yes ] || exit 0
+newkey() { head -c 16 /dev/urandom | hexdump -v -e '1/1 "%02x"'; }
+main=$(newkey)
+direct=$(newkey)
+[ "${#main}" = 32 ] && [ "${#direct}" = 32 ] && [ "$main" != "$direct" ] || exit 1
+umask 077
+trap 'uci -q revert wireless' EXIT
+for radio in $radios; do
+    uci -q set "wireless.$radio.disabled=0"
+    # Leave Travelmate station profiles and user-created interfaces alone.
+    if uci -q get "wireless.default_$radio" >/dev/null; then
+        uci set "wireless.default_$radio.disabled=1"
+    fi
+    for zone in lan direct; do
+        id="wireless.travel_${zone}_$radio"
+        ssid=Travel_Main
+        key=$main
+        if [ "$zone" = direct ]; then ssid=Travel_Direct; key=$direct; fi
+        uci batch <<UCI
+set $id=wifi-iface
+set $id.device='$radio'
+set $id.mode='ap'
+set $id.network='$zone'
+set $id.ssid='$ssid'
+set $id.encryption='psk2'
+set $id.key='$key'
+set $id.disabled='0'
+UCI
+        [ "$zone" != direct ] || uci set "$id.isolate=1"
+    done
+done
+uci commit wireless
+trap - EXIT
+printf 'Travel_Main  %s\nTravel_Direct  %s\n' "$main" "$direct"
+wifi reload
