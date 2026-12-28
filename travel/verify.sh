@@ -9,7 +9,12 @@ for tool in travel-wifi travel-proxy travel-home travel-status; do
     test -x "$root/usr/sbin/$tool"
     cmp "files/usr/sbin/$tool" "$root/usr/sbin/$tool"
 done
-for app in openclash prism easytier travelmate; do
+# EasyTier 2.6.4 sets its init script mode on first boot via uci-defaults.
+test -s "$root/etc/init.d/easytier"
+if [[ ! -x "$root/etc/init.d/easytier" ]]; then
+    grep -Fxq 'chmod +x /etc/init.d/easytier' "$root/etc/uci-defaults/luci-easytier"
+fi
+for app in openclash prism travelmate; do
     test -x "$root/etc/init.d/$app"
 done
 for bin in mihomo mihomo-zte; do
