@@ -31,7 +31,7 @@ F7005MV3 使用 `zte/zx279133`，G7615 V1 的两个版本均使用 `zte/zx279132
 
 ## 普通版默认软件包
 
-F7005MV3 额外集成 [Carbon 主题](https://github.com/mrjoechen/luci-theme-carbon/tree/805c26bee28e42a3916072cd05ba140df5368d5c) 和简体中文包。构建时固定主题提交，不替换已有的 LuCI 主题设置。
+F7005MV3 额外集成 [Carbon 主题](https://github.com/mrjoechen/luci-theme-carbon/tree/805c26bee28e42a3916072cd05ba140df5368d5c) 和简体中文包。构建时固定主题提交，保留上游的首次注册脚本。首次注册 Carbon 时可能自动切换主题，升级后请在 LuCI 中核对。
 
 两个普通版均保留上游机型默认软件包，启用简体中文 LuCI，并为两款机型内置以下工具。
 
