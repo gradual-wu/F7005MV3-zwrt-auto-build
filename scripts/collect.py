@@ -8,7 +8,7 @@ import re
 import shutil
 
 
-# Both profiles use the zx279133 build directory. G7615 uses its own SoC in filenames.
+# The image prefix and profiles.json target must agree on the subtarget.
 SOC = {"zte_f7005mv3": "zx279133", "zte_g7615": "zx279132"}
 
 
@@ -28,7 +28,7 @@ def collect(variant: str, source: Path, output: Path, build_id: str) -> None:
     names = filenames(variant, build_id)
     manifest = json.loads((source / "profiles.json").read_text(encoding="utf-8"))
     device = manifest["profiles"][profile]
-    if manifest["target"] != "zte/zx279133" or profile.replace("_", ",", 1) not in device["supported_devices"]:
+    if manifest["target"] != f"zte/{SOC[profile]}" or profile.replace("_", ",", 1) not in device["supported_devices"]:
         raise ValueError(f"Unexpected device metadata for {profile}")
 
     prefix = f"zwrt-zte-{SOC[profile]}-{profile}"

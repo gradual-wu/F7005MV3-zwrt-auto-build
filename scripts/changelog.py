@@ -9,7 +9,7 @@ import subprocess
 from collect import VARIANTS, filenames
 
 UPSTREAM = "fxfall/ZWRT"
-REVISION = re.compile(r"^\[ZWRT next · ([0-9a-f]{40})\]\(https://github\.com/fxfall/ZWRT/commit/\1\)")
+REVISION = re.compile(r"^\[ZWRT (?:master|next) · ([0-9a-f]{40})\]\(https://github\.com/fxfall/ZWRT/commit/\1\)")
 TAG = re.compile(r"zwrt-\d{4}-\d{2}-\d{2}-[0-9a-f]{8}-\d+")
 FIX = re.compile(
     r"\b(?:fix|fixed|bugfix|hotfix|correct|resolve[sd]?|repair|revert)\b"

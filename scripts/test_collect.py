@@ -18,7 +18,7 @@ class CollectionTests(unittest.TestCase):
         self.src = Path(tmp.name)
         self.out = self.src / "out"
 
-    def fixture(self, profile, prefix):
+    def fixture(self, profile, prefix, target=None):
         images = []
         for suffix in ("initramfs.itb", "squashfs-sysupgrade.bin"):
             name = f"{prefix}-{suffix}"
@@ -26,11 +26,12 @@ class CollectionTests(unittest.TestCase):
             (self.src / name).write_bytes(data)
             images.append(dict(name=name, size=len(data), sha256=hashlib.sha256(data).hexdigest()))
         device = dict(image_prefix=prefix, supported_devices=[profile.replace("_", ",")], images=images)
-        manifest = dict(target="zte/zx279133", profiles={profile: device})
+        target = target or ("zte/zx279133" if profile == "zte_f7005mv3" else "zte/zx279132")
+        manifest = dict(target=target, profiles={profile: device})
         (self.src / "profiles.json").write_text(json.dumps(manifest), encoding="utf-8")
         return images
 
-    def test_both_devices_share_build_target_only(self):
+    def test_device_specific_targets(self):
         for profile, prefix in (("zte_f7005mv3", "zwrt-zte-zx279133-zte_f7005mv3"),
                                 ("zte_g7615", "zwrt-zte-zx279132-zte_g7615")):
             images = self.fixture(profile, prefix)
@@ -40,6 +41,11 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(lines, [f"{i['sha256']}  {name}" for i, name in zip(images, names)])
             for image, name in zip(images, names):
                 self.assertEqual((self.out / name).read_bytes(), image["name"].encode())
+
+    def test_legacy_shared_target_rejected(self):
+        self.fixture("zte_g7615", "zwrt-zte-zx279132-zte_g7615", target="zte/zx279133")
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            collect("zte_g7615-travel", self.src, self.out, BUILD)
 
     def test_wrong_soc(self):
         self.fixture("zte_g7615", "zwrt-zte-zx279133-zte_g7615")

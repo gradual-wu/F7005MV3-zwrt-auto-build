@@ -3,7 +3,7 @@
 [![构建状态](https://github.com/gradual-wu/F7005MV3-zwrt-auto-build/actions/workflows/zwrt.yml/badge.svg)](https://github.com/gradual-wu/F7005MV3-zwrt-auto-build/actions/workflows/zwrt.yml)
 [下载最新固件](https://github.com/gradual-wu/F7005MV3-zwrt-auto-build/releases/latest) · [历史版本](https://github.com/gradual-wu/F7005MV3-zwrt-auto-build/releases)
 
-每天北京时间 **00:00**，GitHub Actions 从 [fxfall/ZWRT 的 next 分支](https://github.com/fxfall/ZWRT/tree/next) 读取最新提交号，与已正式发布的 ZWRT Release 说明中的完整提交号比对。**同一提交已有三套完整固件和校验清单时跳过编译和发布**，Actions 中只保留检查记录。
+每天北京时间 **00:00**，GitHub Actions 从 [fxfall/ZWRT 的 master 分支](https://github.com/fxfall/ZWRT/tree/master) 读取最新提交号，与已正式发布的 ZWRT Release 说明中的完整提交号比对。**同一提交已有三套完整固件和校验清单时跳过编译和发布**，Actions 中只保留检查记录。
 
 如果缺少任一版本，F7005MV3 普通版、G7615 V1 普通版和 G7615 V1 出差版会并行编译同一版源码，校验通过后一起发布。如果构建或发布失败，下次定时检查时仍会尝试构建当时的最新提交。
 
@@ -11,8 +11,8 @@
 
 | 机型 | 文件名中的标识 | 持久安装前确认 |
 | --- | --- | --- |
-| [中兴 ZXHN F7005MV3](https://github.com/fxfall/ZWRT/blob/next/docs/flashing/ttl-flash-f7005mv3.md) | `zx279133-zte_f7005mv3` | ZX279133，共享 UBI 分区布局 |
-| [中兴 ZXHN G7615 V1](https://github.com/fxfall/ZWRT/blob/next/docs/flashing/ttl-flash-g7615.md) | `zx279132-zte_g7615` | ZX279132，需兼容的 Syzygy 双 UBI 引导，原厂引导不可直接刷入持久包 |
+| [中兴 ZXHN F7005MV3](https://github.com/fxfall/ZWRT/blob/master/docs/flashing/ttl-flash-f7005mv3.md) | `zx279133-zte_f7005mv3` | ZX279133，共享 UBI 分区布局 |
+| [中兴 ZXHN G7615 V1](https://github.com/fxfall/ZWRT/blob/master/docs/flashing/ttl-flash-g7615.md) | `zx279132-zte_g7615` | ZX279132，需兼容的 Syzygy 双 UBI 引导，原厂引导不可直接刷入持久包 |
 
 每次发布包含**六份固件和一份校验清单**。文件名标注工作流开始时的北京时间日期（`yyMMdd`）和 ZWRT 上游提交号前 8 位。以 2026 年 12 月 28 日的 `c5764c3e` 为例，三种内存版分别为
 
@@ -22,7 +22,7 @@
 
 **有 `-travel-` 的是 [G7615 V1 出差版](travel/README.md)**，专为酒店上网和异地组网配置，带 Prism、mihomo-zte、OpenClash、官方 Mihomo、EasyTier 和 Travelmate。LAN1 预设为 WAN，LAN2–4 接电脑，管理地址为 `192.168.88.1`。
 
-两款机型共用上游 `zte/zx279133` 编译目录，文件名按各自的芯片区分。请按**机型标识**选择。G7615 V1 与 G7615A、G7615 V2、G7615AV5 的固件不能混用。
+F7005MV3 使用 `zte/zx279133`，G7615 V1 的两个版本均使用 `zte/zx279132`。请按**机型标识**选择。G7615 V1 与 G7615A、G7615 V2、G7615AV5 的固件不能混用。
 
 - `*-initramfs.itb` 用于内存启动测试。
 - `*-squashfs-sysupgrade.bin` 用于持久安装。先备份设备并核对引导、分区及校验值。自动构建未经实机验证。
@@ -30,6 +30,8 @@
 下载全部附件后，在同一目录对本次清单执行校验，例如 `sha256sum -c SHA256SUMS-261228-c5764c3e.txt`。仅下载单个文件时可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 -Path 文件名` 与清单逐项核对。
 
 ## 普通版默认软件包
+
+F7005MV3 额外集成 [Carbon 主题](https://github.com/mrjoechen/luci-theme-carbon/tree/805c26bee28e42a3916072cd05ba140df5368d5c) 和简体中文包。构建时固定主题提交，不替换已有的 LuCI 主题设置。
 
 两个普通版均保留上游机型默认软件包，启用简体中文 LuCI，并为两款机型内置以下工具。
 

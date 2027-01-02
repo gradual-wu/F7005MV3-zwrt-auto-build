@@ -27,16 +27,16 @@ jobs:
   source:
     runs-on: ubuntu-24.04
     outputs:
-      sha: ${{ steps.next.outputs.sha }}
-      date: ${{ steps.next.outputs.date }}
-      build_id: ${{ steps.next.outputs.build_id }}
+      sha: ${{ steps.upstream.outputs.sha }}
+      date: ${{ steps.upstream.outputs.date }}
+      build_id: ${{ steps.upstream.outputs.build_id }}
       published: ${{ steps.check.outputs.published }}
     steps:
-      - id: next
+      - id: upstream
         name: Resolve one upstream commit for all three builds
         shell: bash
         run: |
-          sha=$(git ls-remote --exit-code https://github.com/fxfall/ZWRT.git refs/heads/next | cut -f1)
+          sha=$(git ls-remote --exit-code https://github.com/fxfall/ZWRT.git refs/heads/master | cut -f1)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           day=$(TZ=Asia/Shanghai date +%F)
@@ -52,12 +52,12 @@ jobs:
         name: Compare with the previous published firmware
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ steps.next.outputs.sha }}
+          SOURCE_SHA: ${{ steps.upstream.outputs.sha }}
         run: python3 scripts/changelog.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && steps.check.outputs.published == 'false')
         with:
-          name: release-notes-${{ steps.next.outputs.build_id }}
+          name: release-notes-${{ steps.upstream.outputs.build_id }}
           path: changes.md
           if-no-files-found: error
           retention-days: 3
@@ -73,15 +73,19 @@ jobs:
       matrix:
         include:
           - profile: zte_f7005mv3
+            subtarget: zx279133
             variant: zte_f7005mv3
           - profile: zte_g7615
+            subtarget: zx279132
             variant: zte_g7615
           - profile: zte_g7615
+            subtarget: zx279132
             variant: zte_g7615-travel
     env:
       CCACHE_MAXSIZE: 1200M
       CCACHE_COMPILERCHECK: content
       PROFILE: ${{ matrix.profile }}
+      SUBTARGET: ${{ matrix.subtarget }}
       VARIANT: ${{ matrix.variant }}
       BUILD_ID: ${{ needs.source.outputs.build_id }}
       SOURCE_SHA: ${{ needs.source.outputs.sha }}
@@ -120,15 +124,23 @@ jobs:
           git fetch --no-tags --depth=1 origin "$SOURCE_SHA"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          if [[ $VARIANT == zte_g7615-travel ]]; then
+          if [[ $VARIANT == zte_f7005mv3 ]]; then
+            # Pin the theme independently of the nightly ZWRT revision.
+            carbon=805c26bee28e42a3916072cd05ba140df5368d5c
+            git init -q ../carbon
+            git -C ../carbon fetch --no-tags --depth=1 https://github.com/mrjoechen/luci-theme-carbon.git "$carbon"
+            test "$(git -C ../carbon rev-parse FETCH_HEAD)" = "$carbon"
+            mkdir package/luci-theme-carbon
+            git -C ../carbon archive "$carbon" | tar -x -C package/luci-theme-carbon
+          elif [[ $VARIANT == zte_g7615-travel ]]; then
             bash ../travel/prepare.sh "$PWD"
           fi
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           cat > .config <<EOF
           CONFIG_TARGET_zte=y
-          CONFIG_TARGET_zte_zx279133=y
-          CONFIG_TARGET_zte_zx279133_DEVICE_${PROFILE}=y
+          CONFIG_TARGET_zte_${SUBTARGET}=y
+          CONFIG_TARGET_zte_${SUBTARGET}_DEVICE_${PROFILE}=y
           CONFIG_TARGET_ROOTFS_INITRAMFS=y
           CONFIG_TARGET_ROOTFS_SQUASHFS=y
           CONFIG_LUCI_LANG_zh_Hans=y
@@ -144,7 +156,10 @@ jobs:
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
           EOF
-          if [[ $VARIANT == zte_g7615-travel ]]; then
+          if [[ $VARIANT == zte_f7005mv3 ]]; then
+            echo CONFIG_PACKAGE_luci-theme-carbon=y >> .config
+            echo CONFIG_PACKAGE_luci-i18n-carbon-zh-cn=y >> .config
+          elif [[ $VARIANT == zte_g7615-travel ]]; then
             cp ../travel/seed.config .config
           fi
           cp .config ../seed.config
@@ -152,6 +167,8 @@ jobs:
           while read -r setting; do
             grep -Fxq "$setting" .config || { echo "::error::Missing $setting"; exit 1; }
           done < ../seed.config
+          grep -Fxq "CONFIG_TARGET_zte_${SUBTARGET}_DEVICE_${PROFILE}=y" .config
+          grep -Fxq 'CONFIG_PACKAGE_kmod-nnp=y' .config
           grep -Fxq 'CONFIG_PACKAGE_zte-pon-tools=y' .config
           grep -Fxq 'CONFIG_PACKAGE_luci-app-zte-pon=y' .config
       - name: Identify compatible host tools and cross compiler
@@ -166,7 +183,7 @@ jobs:
               gcc -dumpfullversion
               sha256sum .config
               git ls-tree HEAD -- Makefile rules.mk Config.in config include scripts tools toolchain \
-                target/linux/zte/Makefile target/linux/zte/zx279133/target.mk
+                target/linux/zte/Makefile target/linux/zte/"$SUBTARGET"/target.mk
             } | sha256sum | cut -d' ' -f1
           )
           echo "key=v1-ubuntu24-${{ runner.arch }}-$VARIANT-$fingerprint" >> "$GITHUB_OUTPUT"
@@ -223,14 +240,14 @@ jobs:
         shell: bash
         run: |
           make -j"$(nproc)" || make -j1 V=s
-          ls -lh bin/targets/zte/zx279133/
+          ls -lh bin/targets/zte/"$SUBTARGET"/
           CCACHE_DIR="$PWD/.ccache" staging_dir/host/bin/ccache -s >> "$GITHUB_STEP_SUMMARY"
       - name: Verify installed packages
         if: github.event_name != 'push'
         working-directory: zwrt
         shell: bash
         run: |
-          cut -d' ' -f1 bin/targets/zte/zx279133/*-"$PROFILE".manifest > ../installed.txt
+          cut -d' ' -f1 bin/targets/zte/"$SUBTARGET"/*-"$PROFILE".manifest > ../installed.txt
           sed -n 's/^CONFIG_PACKAGE_\(.*\)=y$/\1/p' ../seed.config > ../requested.txt
           test -s ../requested.txt
           while read -r package; do
@@ -239,7 +256,7 @@ jobs:
       - name: Verify device profile and image digests
         if: github.event_name != 'push'
         run: |
-          python3 scripts/collect.py "$VARIANT" "$BUILD_ID" zwrt/bin/targets/zte/zx279133 out
+          python3 scripts/collect.py "$VARIANT" "$BUILD_ID" zwrt/bin/targets/zte/"$SUBTARGET" out
           if [[ $VARIANT == zte_g7615-travel ]]; then
             bash travel/verify.sh zwrt
           fi
@@ -297,7 +314,7 @@ jobs:
           cat "${sums[@]}" | cmp - "$checksum"
           tag="zwrt-${BUILD_DATE}-${SOURCE_SHA:0:8}-$GITHUB_RUN_NUMBER"
           cat > ../notes.md <<EOF
-          [ZWRT next · $SOURCE_SHA](https://github.com/fxfall/ZWRT/commit/$SOURCE_SHA) · [构建日志]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+          [ZWRT master · $SOURCE_SHA](https://github.com/fxfall/ZWRT/commit/$SOURCE_SHA) · [构建日志]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
 
           EOF
           test -s ../notes/changes.md
@@ -312,7 +329,7 @@ jobs:
           | [G7615 V1](https://github.com/fxfall/ZWRT/blob/$SOURCE_SHA/docs/flashing/ttl-flash-g7615.md) | zx279132-zte_g7615 | 需要兼容的 Syzygy 双 UBI 引导，原厂引导不可直接刷入 |
           | G7615 V1 出差版 | zx279132-zte_g7615-travel | 同上，原厂机仅可测试内存版 |
 
-          文件名包含北京时间构建日期与 ZWRT 提交号 $BUILD_ID。两款普通版保留网页终端和系统统计。
+          文件名包含北京时间构建日期与 ZWRT 提交号 $BUILD_ID。两款普通版保留网页终端和系统统计。F7005MV3 另含 Carbon 主题和简体中文包。
           出差版含 Prism + mihomo-zte、OpenClash + 官方 Mihomo、EasyTier、Travelmate。默认关闭代理和 Wi-Fi。管理地址 192.168.88.1，接 LAN2–4。请先阅读[出差版说明]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/travel/README.md)。
 
           initramfs.itb 用于内存启动，squashfs-sysupgrade.bin 用于持久安装。请先核对机型、引导、分区及 $checksum，备份原配置。自动构建未经实机测试。
